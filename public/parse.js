@@ -54,8 +54,8 @@ async function readSheet(buf) {
   const XLSX = await loadScript('/vendor/xlsx.full.min.js', 'XLSX');
   const wb = XLSX.read(buf, { type: 'array' });
   const parts = wb.SheetNames.map(name => {
-    const csv = XLSX.utils.sheet_to_csv(wb.Sheets[name], { FS: ' | ', blankrows: false })
-      .split('\n').map(r => r.replace(/( \| )+$/, '')).filter(r => r.replace(/[ |]/g, '')).join('\n');
+    const rows = XLSX.utils.sheet_to_json(wb.Sheets[name], { header: 1, raw: false, blankrows: false, defval: '' });
+    const csv = rows.map(r => r.map(c => String(c).trim()).join(' | ').replace(/( \| )+$/, '')).filter(r => r.replace(/[ |]/g, '')).join('\n');
     return `[[Sheet: ${name}]]\n${csv}`;
   });
   return { text: parts.join('\n'), meta: `${wb.SheetNames.length} sheet${wb.SheetNames.length === 1 ? '' : 's'}` };
