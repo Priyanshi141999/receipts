@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Receipts · claim-level checks for AI-written work</title>
+<meta name="description" content="Receipts checks every figure and claim in an AI-written draft against your source files, re-runs the maths in code, and flags what doesn't hold up before you send it.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%230f1f29' stroke-width='2' stroke-linejoin='round'%3E%3Cpath d='M5 2.5h14v19l-2.4-1.6-2.3 1.6-2.3-1.6-2.3 1.6-2.4-1.6L5 21.5z'/%3E%3Cpath d='M8.5 8h7M8.5 12h7M8.5 16h4'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+<header class="top pad">
+  <div class="wrap">
+    <div>
+      <h1><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M5 2.5h14v19l-2.4-1.6-2.3 1.6-2.3-1.6-2.3 1.6-2.4-1.6L5 21.5z"/><path d="M8.5 8h7M8.5 12h7M8.5 16h4"/></svg>Receipts</h1>
+      <p class="lede">A check that runs on everything an AI assistant writes for you. Every figure and claim gets a status, a source passage you can read, and a fix, before the work leaves your hands.</p>
+    </div>
+    <nav class="toplinks"><a href="#how">How it works</a><a href="https://github.com/Priyanshi141999/receipts" rel="noopener">Code on GitHub</a></nav>
+  </div>
+</header>
+
+<div class="banner pad" id="banner" hidden></div>
+
+<main class="pad">
+  <div class="wrap">
+    <div class="app">
+      <section class="work" aria-label="Your request and draft">
+
+        <div id="setup" class="compose">
+          <div class="modes" role="tablist" aria-label="What do you want to do">
+            <button role="tab" id="mode-write" data-mode="write" aria-selected="true">Write a draft for me</button>
+            <button role="tab" id="mode-check" data-mode="check" aria-selected="false">Check a draft I already have</button>
+          </div>
+
+          <div class="drop" id="drop">
+            <input type="file" id="file" multiple hidden>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M14 3H6v18h12V7z"/><path d="M14 3v4h4M12 11v6M9 14h6"/></svg>
+            <div><strong>Add your source files</strong><span>PDF, Word, Excel, CSV or text. Drop them here or</span></div>
+            <button class="btn" type="button" id="choose">Choose files</button>
+          </div>
+          <div class="filelist" id="fileList"></div>
+
+          <label for="req" id="reqLabel">What should the assistant write?</label>
+          <textarea id="req" rows="3" placeholder="For example: Write a one-page brief for leadership on how big this market is and where we should push next."></textarea>
+
+          <div id="draftField" hidden>
+            <label for="draftIn">Paste the draft to check</label>
+            <textarea id="draftIn" rows="9" placeholder="Paste a memo, summary or report written by ChatGPT, Claude or anyone else."></textarea>
+          </div>
+
+          <div class="go">
+            <button class="btn pri" id="run" type="button">Write and check</button>
+            <p class="hint">Files are read in your browser. Only their text is sent to the model. Please don't upload confidential documents.</p>
+          </div>
+          <p class="formerr" id="formErr" role="alert" hidden></p>
+
+          <div class="samples">
+            <span>Or open a sample:</span>
+            <div id="sampleBtns"></div>
+          </div>
+        </div>
+
+        <div id="convo" hidden>
+          <div class="bar"><b id="convTitle">Your draft</b><button class="btn sm" id="newCheck" type="button">New check</button></div>
+          <div class="msg me"><div class="bub"><div id="convReq"></div><div class="files" id="convFiles"></div></div><div class="av u" aria-hidden="true">You</div></div>
+          <div class="msg">
+            <div class="av a" aria-hidden="true"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 2l2.2 7.8L22 12l-7.8 2.2L12 22l-2.2-7.8L2 12l7.8-2.2z"/></svg></div>
+            <div class="grow">
+              <p id="reply" class="reply"></p>
+              <article class="doc">
+                <div class="dh"><span id="docName">Draft</span><span id="docStat"></span></div>
+                <div class="db" id="doc"></div>
+                <div class="df"><button class="btn" id="recheck" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>Re-run check</button><button class="btn pri" id="export" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 3v12M7 10l5 5 5-5M5 21h14"/></svg>Export</button></div>
+                <div id="sheet"></div>
+              </article>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <aside class="rc" aria-label="Receipts panel" id="panel" aria-live="polite"></aside>
+    </div>
+  </div>
+</main>
+
+<button class="mb" id="mb" type="button" hidden></button>
+
+<section class="how pad" id="how">
+  <div class="wrap">
+    <h2>How Receipts works</h2>
+    <div class="steps">
+      <div><h3>The model reads</h3><p>After a draft is written, the model lists every figure, date, name, citation and factual statement in it, and points to the passage in your files that bears on each one.</p></div>
+      <div><h3>Code checks the passage</h3><p>Every quoted passage is looked up in the text of your actual files. If the model cites something that isn't there, the claim is marked unsupported, whatever the model said.</p></div>
+      <div><h3>Code re-runs the maths</h3><p>Totals, shares, growth rates and ratios are recomputed from their sourced inputs by code, not by the model, so a wrong denominator or a slipped unit shows up.</p></div>
+      <div><h3>You decide, then export</h3><p>Mismatches and unsupported claims are flagged before export, each with a fix that uses the source's own figure or wording. The receipts go out with the file.</p></div>
+    </div>
+    <div class="keys">
+      <div><h3><span class="kk st-src">Sourced</span></h3><p>A passage in your files says the same thing.</p></div>
+      <div><h3><span class="kk st-calc">Calculated</span></h3><p>Worked out from sourced numbers, and the code got the same answer.</p></div>
+      <div><h3><span class="kk st-mis">Mismatch</span></h3><p>The source says something different, or the maths is wrong.</p></div>
+      <div><h3><span class="kk st-uns">Unsupported</span></h3><p>Nothing in your files backs it, or the model's citation couldn't be found.</p></div>
+      <div><h3><span class="kk st-jdg">Judgment</span></h3><p>A recommendation or opinion. Not checked as fact, so the call stays yours.</p></div>
+    </div>
+  </div>
+</section>
+
+<footer class="foot pad"><div class="wrap">
+  <p>Concept prototype by Priyanshi Goel: a proposed feature for AI assistants such as Claude and ChatGPT. Not affiliated with Anthropic, OpenAI or Google. Sample companies, people, studies and figures are fictional.</p>
+  <p id="modelInfo"></p>
+</div></footer>
+
+<script type="module" src="/app.js"></script>
+</body>
+</html>
