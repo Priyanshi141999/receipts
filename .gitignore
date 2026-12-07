@@ -6,3 +6,4 @@ public/vendor/
 .vercel/
 evals/*.local.*
 *.png
+*.log
