@@ -64,3 +64,32 @@ test('stated figures match at the draft precision or within 1.5%', () => {
   assert.ok(matches(4.5, 4.45));
   assert.ok(!matches(1.1, 1.611));
 });
+
+import { CASES, scoreCase } from '../public/evalcore.js';
+import { TESTSETS } from '../public/testsets.js';
+
+test('eval: every answer-key phrase is found in its draft, in order', () => {
+  for (const c of CASES) {
+    let from = 0;
+    for (const [claim] of c.key) {
+      const at = locate(c.draft, claim, from);
+      assert.ok(at && at.exact, `${c.id}: not found exactly: ${claim}`);
+      from = at.end;
+    }
+  }
+});
+
+test('eval: the sample reports score perfectly against their own key', () => {
+  for (const s of SAMPLES) {
+    const c = CASES.find(x => x.id === `sample-${s.id}`);
+    const { totals } = scoreCase(c, toNDJSON(s.report));
+    assert.equal(totals.agree, totals.claims, c.id);
+  }
+});
+
+test('eval: 25 planted errors and 40 correct claims across all cases', () => {
+  const all = CASES.flatMap(c => c.key.map(k => k.at(1)));
+  assert.equal(all.filter(s => s === 'mis' || s === 'uns').length, 25);
+  assert.equal(all.filter(s => s === 'src' || s === 'calc').length, 40);
+  assert.equal(TESTSETS.length, 4);
+});

@@ -1,10 +1,6 @@
-// Live eval: runs the real model check on every sample draft and scores the
-// final statuses (after the verifier) against the answer key in samples.js.
-//
-//   GEMINI_API_KEY=... npm run eval        (or put the key in .env)
-//
-// For each expected claim we find the model's claim that overlaps it in the
-// draft and compare statuses. Writes evals/latest.md.
+// Live eval from the command line: runs the real model check on every case
+// (3 samples + 4 test sets) and scores it with the same code as /eval.html.
+//   GEMINI_API_KEY=... npm run eval     (or put the key in .env)
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -18,60 +14,33 @@ if (existsSync(join(root, '.env'))) {
 }
 const { checkPrompt, streamModel, providerInfo } = await import('../api/_llm.js');
 const { PROMPT_VERSION } = await import('../api/_prompts.js');
-const { SAMPLES } = await import('../public/samples.js');
-const { verifyClaim, readLines, locate, STATUS } = await import('../public/verify.js');
+const { CASES, scoreCase, sumTotals } = await import('../public/evalcore.js');
+const { STATUS } = await import('../public/verify.js');
+const { mockFor } = await import('../api/_mock.js');
 
-const info = providerInfo();
-if (info.provider === 'mock') console.log('No API key found: running against mock output (this only tests the plumbing).\n');
-
-const FLAG = new Set(['mis', 'uns']);
-const rows = [];
-let agree = 0, total = 0, flagsCaught = 0, flagsTotal = 0, falseFlags = 0, okTotal = 0;
-
-for (const s of SAMPLES) {
-  const sources = [...s.sources, { name: 'Your message', text: s.request }];
-  const { system, user } = checkPrompt({ request: s.request, sources: s.sources, draft: s.draft });
+const label = s => STATUS[s] || (s === 'missed' ? 'Not reported' : s);
+const done = [];
+for (const c of CASES) {
+  const { system, user } = checkPrompt({ request: c.request, sources: c.sources, draft: c.draft });
   let out = '';
   const t0 = Date.now();
-  await streamModel({ system, user, onText: t => (out += t), temperature: 0, maxTokens: 16000, mock: s.report.map(r => JSON.stringify(r)).join('\n') + '\n' });
-  const ms = Date.now() - t0;
-  const got = readLines(out + '\n').items.map(r => verifyClaim(r, sources));
-  const gotPos = got.map(c => ({ c, at: locate(s.draft, c.text) })).filter(x => x.at);
-  let from = 0;
-  s.report.forEach((exp, i) => {
-    const at = locate(s.draft, exp.claim, from);
-    from = at ? at.end : from;
-    const want = s.expected[i];
-    const overlapping = at ? gotPos.filter(g => g.at.start < at.end && g.at.end > at.start) : [];
-    // If several model claims cover this span, the most severe status wins.
-    const sev = { uns: 4, mis: 3, calc: 2, src: 1, jdg: 0 };
-    const status = overlapping.length ? overlapping.map(g => g.c.status).sort((a, b) => sev[b] - sev[a])[0] : 'missed';
-    const ok = status === want || (want === 'calc' && status === 'src') || (want === 'src' && status === 'calc');
-    total++; if (ok) agree++;
-    if (FLAG.has(want)) { flagsTotal++; if (FLAG.has(status)) flagsCaught++; }
-    else if (want !== 'jdg') { okTotal++; if (FLAG.has(status)) falseFlags++; }
-    rows.push({ sample: s.id, claim: exp.claim, want, status, ok });
-  });
-  console.log(`${s.id}: ${got.length} claims reported in ${(ms / 1000).toFixed(1)}s`);
+  await streamModel({ system, user, onText: t => (out += t), temperature: 0, maxTokens: 16000, mock: mockFor({ request: c.request, draft: c.draft }).check });
+  const r = { c, ...scoreCase(c, out), secs: (Date.now() - t0) / 1000 };
+  done.push(r);
+  console.log(`${c.title}: ${r.totals.caught}/${r.totals.errors} errors flagged, ${r.totals.falseFlags} false flags, ${r.secs.toFixed(0)}s`);
 }
-
-const pct = (a, b) => (b ? `${Math.round((a / b) * 100)}%` : 'n/a');
+const t = sumTotals(done.map(r => r.totals));
+const info = providerInfo();
 const lines = [
-  `# Receipts eval`,
-  ``,
-  `Provider: ${info.provider} · model: ${info.model} · prompt: ${PROMPT_VERSION} · run: ${new Date().toISOString()}`,
-  ``,
-  `| Measure | Result |`,
-  `|---|---|`,
-  `| Claims with the expected status | ${agree}/${total} (${pct(agree, total)}) |`,
-  `| Planted errors flagged (mismatch or unsupported) | ${flagsCaught}/${flagsTotal} (${pct(flagsCaught, flagsTotal)}) |`,
-  `| Correct claims wrongly flagged | ${falseFlags}/${okTotal} |`,
-  ``,
-  `| Sample | Claim | Expected | Got | |`,
-  `|---|---|---|---|---|`,
-  ...rows.map(r => `| ${r.sample} | ${r.claim.replace(/\|/g, '/')} | ${STATUS[r.want]} | ${STATUS[r.status] || r.status} | ${r.ok ? '✓' : '✗'} |`),
+  '# Receipts eval', '',
+  `Provider: ${info.provider} · model: ${info.model} · prompt: ${PROMPT_VERSION} · run: ${new Date().toISOString()}`, '',
+  '| Measure | Result |', '|---|---|',
+  `| Planted errors flagged | ${t.caught}/${t.errors} |`,
+  `| Correct claims wrongly flagged | ${t.falseFlags}/${t.correct} |`,
+  `| Claims with the expected status | ${t.agree}/${t.claims} |`, '',
+  '| Case | Claim | Expected | Got | |', '|---|---|---|---|---|',
+  ...done.flatMap(r => r.rows.map(x => `| ${r.c.title} | ${x.claim.replace(/\|/g, '/')} | ${label(x.want)} | ${label(x.status)} | ${x.ok ? '✓' : '✗'} |`)),
 ];
 mkdirSync(join(root, 'evals'), { recursive: true });
 writeFileSync(join(root, 'evals', 'latest.md'), lines.join('\n') + '\n');
-console.log(`\nExpected status: ${agree}/${total}. Planted errors flagged: ${flagsCaught}/${flagsTotal}. False flags: ${falseFlags}/${okTotal}.`);
-console.log('Full table: evals/latest.md');
+console.log(`\nPlanted errors flagged: ${t.caught}/${t.errors}. False flags: ${t.falseFlags}/${t.correct}. Expected status: ${t.agree}/${t.claims}.\nFull table: evals/latest.md`);

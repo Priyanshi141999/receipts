@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Receipts · live eval</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/styles.css">
+<style>
+.ev-wrap{max-width:1100px;margin:0 auto;padding-block:28px 48px}
+.ev-wrap h1{font:700 clamp(28px,4vw,40px)/1.1 "Space Grotesk",Inter,sans-serif;margin:0 0 8px;letter-spacing:-.02em;color:var(--ink)}
+.ev-wrap>p{color:var(--mute);max-width:70ch;margin:0 0 18px}
+.ev-run{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:22px}
+.ev-stat{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,200px),1fr));gap:12px;margin-bottom:24px}
+.ev-stat div{border:1px solid var(--line);border-radius:12px;padding:14px 16px;background:var(--card)}
+.ev-stat b{display:block;font:700 30px/1.1 "Space Grotesk",Inter,sans-serif;font-variant-numeric:tabular-nums}
+.ev-stat span{font-size:13.5px;color:var(--mute)}
+.ev-case{border:1px solid var(--line);border-radius:12px;margin-bottom:14px;background:var(--card);overflow:hidden}
+.ev-case summary{display:flex;justify-content:space-between;gap:12px;padding:12px 16px;cursor:pointer;font-weight:600;flex-wrap:wrap}
+.ev-case summary span{font-weight:400;color:var(--mute);font-size:14px}
+.ev-scroll{overflow-x:auto}
+.ev-case table{width:100%;border-collapse:collapse;font-size:13.5px}
+.ev-case th,.ev-case td{padding:7px 16px;border-top:1px solid var(--line);text-align:left;vertical-align:top}
+.ev-case th{font-weight:600;color:var(--mute);font-size:12.5px}
+.ok{color:var(--src);font-weight:700}.no{color:var(--uns);font-weight:700}
+.ev-err{color:var(--uns);font-size:14px;padding:10px 16px}
+</style>
+</head>
+<body>
+<header class="top pad"><div class="wrap"><div><h1 style="font-size:clamp(28px,4vw,40px)">Receipts eval</h1><p class="lede">Runs the live check on 7 drafts with planted errors and scores every claim against an answer key.</p></div><nav class="toplinks"><a href="/">Back to the app</a></nav></div></header>
+<main class="pad"><div class="ev-wrap">
+  <p>3 built-in samples and the 4 test sets: 72 claims. 25 are planted errors (a wrong number, unit, date, quote or person, or a claim with no source), 40 are correct facts or calculations, and 7 are opinions. Each draft is one model call; the statuses come from the verifier, exactly as in the app. A full run takes a few minutes.</p>
+  <div class="ev-run"><button class="btn pri" id="go">Run the eval</button><button class="btn" id="copy" disabled>Copy results</button><span id="status" class="hint"></span></div>
+  <div class="ev-stat" id="stats"></div>
+  <div id="cases"></div>
+</div></main>
+<script type="module">
+import { CASES, scoreCase, sumTotals } from '/evalcore.js';
+import { STATUS } from '/verify.js';
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const label = s => STATUS[s] || (s === 'missed' ? 'Not reported' : s);
+const results = new Map();
+let model = '';
+
+async function runCase(c) {
+  const t0 = performance.now();
+  const r = await fetch('/api/check', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sources: c.sources, request: c.request, draft: c.draft }) });
+  if (!r.ok) { let e = {}; try { e = await r.json(); } catch {} throw new Error(e.message || `HTTP ${r.status}`); }
+  const text = await r.text();
+  const k = text.indexOf('<<RECEIPTS_ERROR>>');
+  if (k >= 0) { let e = {}; try { e = JSON.parse(text.slice(k + 18).split('\n')[0]); } catch {} throw new Error(e.message || 'The model stopped unexpectedly.'); }
+  return { ...scoreCase(c, text), secs: (performance.now() - t0) / 1000 };
+}
+
+function render() {
+  const done = [...results.values()].filter(r => r.totals);
+  const t = sumTotals(done.map(r => r.totals));
+  const pct = (a, b) => b ? `${Math.round(a / b * 100)}%` : '–';
+  $('stats').innerHTML = done.length ? `
+    <div><b>${t.caught}/${t.errors}</b><span>planted errors flagged (${pct(t.caught, t.errors)})</span></div>
+    <div><b>${t.falseFlags}/${t.correct}</b><span>correct claims wrongly flagged (${pct(t.falseFlags, t.correct)})</span></div>
+    <div><b>${t.agree}/${t.claims}</b><span>claims with the expected status (${pct(t.agree, t.claims)})</span></div>
+    <div><b>${(done.reduce((s, r) => s + r.secs, 0) / done.length).toFixed(0)}s</b><span>average check time per draft${model ? ` · ${esc(model)}` : ''}</span></div>` : '';
+  $('cases').innerHTML = CASES.map(c => {
+    const r = results.get(c.id);
+    const head = `<summary>${esc(c.title)}<span>${!r ? 'Waiting' : r.running ? 'Checking…' : r.error ? 'Error' : `${r.totals.caught}/${r.totals.errors} errors flagged · ${r.totals.falseFlags} false flags · ${r.secs.toFixed(0)}s`}</span></summary>`;
+    if (!r || r.running) return `<details class="ev-case">${head}</details>`;
+    if (r.error) return `<details class="ev-case" open>${head}<p class="ev-err">${esc(r.error)}</p></details>`;
+    return `<details class="ev-case">${head}<div class="ev-scroll"><table><thead><tr><th>Claim in the draft</th><th>Expected</th><th>Receipts said</th><th></th></tr></thead><tbody>${r.rows.map(x => `<tr><td>${esc(x.claim)}</td><td>${label(x.want)}</td><td>${label(x.status)}</td><td class="${x.ok ? 'ok' : 'no'}">${x.ok ? '✓' : '✗'}</td></tr>`).join('')}</tbody></table></div></details>`;
+  }).join('');
+}
+
+function summaryText() {
+  const done = CASES.map(c => [c, results.get(c.id)]).filter(([, r]) => r && r.totals);
+  const t = sumTotals(done.map(([, r]) => r.totals));
+  const lines = [`Receipts eval · ${new Date().toISOString()} · ${model}`, `Planted errors flagged: ${t.caught}/${t.errors}`, `Correct claims wrongly flagged: ${t.falseFlags}/${t.correct}`, `Claims with expected status: ${t.agree}/${t.claims}`, ''];
+  for (const [c, r] of done) {
+    lines.push(`${c.title}: ${r.totals.caught}/${r.totals.errors} caught, ${r.totals.falseFlags} false flags, ${r.secs.toFixed(0)}s`);
+    for (const x of r.rows.filter(x => !x.ok)) lines.push(`  ✗ "${x.claim}" expected ${label(x.want)}, got ${label(x.status)}${x.note ? ` (${x.note})` : ''}`);
+  }
+  for (const c of CASES) { const r = results.get(c.id); if (r?.error) lines.push(`${c.title}: ERROR ${r.error}`); }
+  return lines.join('\n');
+}
+
+$('go').onclick = async () => {
+  $('go').disabled = true; $('copy').disabled = true; results.clear(); render();
+  try { model = (await (await fetch('/api/health')).json()).model || ''; } catch {}
+  const queue = [...CASES];
+  const worker = async () => {
+    for (let c = queue.shift(); c; c = queue.shift()) {
+      results.set(c.id, { running: true }); render();
+      $('status').textContent = `Checking ${[...results.values()].filter(r => !r.running).length + 1} of ${CASES.length}…`;
+      try { results.set(c.id, await runCase(c)); }
+      catch (e) { results.set(c.id, { error: e.message }); }
+      render();
+    }
+  };
+  await Promise.all([worker(), worker()]);
+  $('status').textContent = 'Done.';
+  $('go').disabled = false; $('copy').disabled = false; $('go').textContent = 'Run again';
+};
+$('copy').onclick = async () => {
+  try { await navigator.clipboard.writeText(summaryText()); $('status').textContent = 'Copied. Paste it into the chat.'; }
+  catch { $('status').textContent = 'Copy failed: select the results by hand.'; }
+};
+render();
+</script>
+</body>
+</html>
