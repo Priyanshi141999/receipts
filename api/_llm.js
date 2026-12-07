@@ -11,15 +11,56 @@ import { DRAFT_SYSTEM, CHECK_SYSTEM, sourcesBlock } from './_prompts.js';
 const MAX_SOURCE_CHARS = 350_000;
 const MAX_DRAFT_CHARS = 20_000;
 
+// Gemini models to try, in order. GEMINI_MODEL (if set) goes first. If a model
+// isn't available to the key (not found, or no free-tier quota), the next one
+// is tried, and the one that works is remembered for this server instance.
+const GEMINI_CANDIDATES = ['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite', 'gemini-3-flash-preview', 'gemini-3.1-flash-lite', 'gemini-2.5-flash'];
+let geminiWorking = null;
+
+function geminiOrder() {
+  const pinned = (process.env.GEMINI_MODEL || '').trim();
+  const list = [...(pinned ? [pinned] : []), ...GEMINI_CANDIDATES.filter(m => m !== pinned)];
+  return geminiWorking ? [geminiWorking, ...list.filter(m => m !== geminiWorking)] : list;
+}
+
 export function providerInfo() {
   const forced = (process.env.LLM_PROVIDER || '').toLowerCase();
   const provider = forced || (process.env.GEMINI_API_KEY ? 'gemini' : process.env.ANTHROPIC_API_KEY ? 'anthropic' : 'mock');
   const model =
-    provider === 'gemini' ? process.env.GEMINI_MODEL || 'gemini-flash-latest'
+    provider === 'gemini' ? geminiOrder()[0]
     : provider === 'anthropic' ? process.env.ANTHROPIC_MODEL || 'claude-sonnet-5-5'
     : 'mock';
   return { provider, model };
 }
+
+// True when a Gemini error means "this model isn't usable with this key", so trying another makes sense.
+function modelUnavailable(err) {
+  const status = err?.status || err?.statusCode || 0;
+  const raw = String(err?.message || err || '');
+  if (status === 404 || /not found|is not supported|NOT_FOUND/i.test(raw)) return true;
+  if ((status === 429 || /RESOURCE_EXHAUSTED/i.test(raw)) && /limit:\s*0\b|free_tier/i.test(raw)) return true;
+  return false;
+}
+
+function geminiClient(GoogleGenAI) {
+  return new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY, httpOptions: { apiVersion: 'v1beta' } });
+}
+
+// Lists models this key can call generateContent on (for /api/health).
+export async function listGeminiModels() {
+  const { GoogleGenAI } = await import('@google/genai');
+  const ai = geminiClient(GoogleGenAI);
+  const out = [];
+  const pager = await ai.models.list({ config: { pageSize: 100 } });
+  for await (const m of pager) {
+    const actions = m.supportedActions || [];
+    if (!actions.length || actions.includes('generateContent')) out.push(String(m.name || '').replace(/^models\//, ''));
+    if (out.length > 80) break;
+  }
+  return out.filter(n => /gemini/i.test(n));
+}
+
+export const activeModel = () => providerInfo().model;
 
 export class UserError extends Error {
   constructor(code, message, status = 400) { super(message); this.code = code; this.status = status; }
@@ -48,17 +89,29 @@ export async function streamModel({ system, user, onText, temperature = 0.2, max
   const { provider, model } = providerInfo();
   if (provider === 'gemini') {
     const { GoogleGenAI } = await import('@google/genai');
-    const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
-    const stream = await ai.models.generateContentStream({
-      model,
-      contents: [{ role: 'user', parts: [{ text: user }] }],
-      config: { systemInstruction: system, temperature, maxOutputTokens: maxTokens },
-    });
-    for await (const chunk of stream) {
-      const t = chunk.text;
-      if (t) onText(t);
+    const ai = geminiClient(GoogleGenAI);
+    let lastErr = null;
+    for (const m of geminiOrder()) {
+      let sent = false;
+      try {
+        const stream = await ai.models.generateContentStream({
+          model: m,
+          contents: [{ role: 'user', parts: [{ text: user }] }],
+          config: { systemInstruction: system, temperature, maxOutputTokens: maxTokens },
+        });
+        for await (const chunk of stream) {
+          const t = chunk.text;
+          if (t) { sent = true; onText(t); }
+        }
+        geminiWorking = m;
+        return;
+      } catch (err) {
+        lastErr = err;
+        if (sent || !modelUnavailable(err)) throw err;
+        console.warn(`[receipts] ${m} unavailable, trying the next model`);
+      }
     }
-    return;
+    throw lastErr;
   }
   if (provider === 'anthropic') {
     const { default: Anthropic } = await import('@anthropic-ai/sdk');
