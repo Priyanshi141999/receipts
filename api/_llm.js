@@ -11,10 +11,12 @@ import { DRAFT_SYSTEM, CHECK_SYSTEM, sourcesBlock } from './_prompts.js';
 const MAX_SOURCE_CHARS = 350_000;
 const MAX_DRAFT_CHARS = 20_000;
 
-// Gemini models to try, in order. GEMINI_MODEL (if set) goes first. If a model
-// isn't available to the key (not found, or no free-tier quota), the next one
-// is tried, and the one that works is remembered for this server instance.
-const GEMINI_CANDIDATES = ['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite', 'gemini-3-flash-preview', 'gemini-3.1-flash-lite', 'gemini-2.5-flash'];
+// Gemini models to try, in order: stable Flash models first, since the newest
+// ones are often overloaded for free-tier keys. GEMINI_MODEL (if set) goes first.
+// If a model is missing, busy or out of quota for this key, the next one is
+// tried (each model has its own free quota), and the one that works is
+// remembered for this server instance.
+const GEMINI_CANDIDATES = ['gemini-3.6-flash', 'gemini-3.5-flash', 'gemini-3.7-flash', 'gemini-3.8-flash', 'gemini-flash-latest', 'gemini-3.5-flash-lite', 'gemini-2.5-flash'];
 let geminiWorking = null;
 
 function geminiOrder() {
@@ -33,12 +35,14 @@ export function providerInfo() {
   return { provider, model };
 }
 
-// True when a Gemini error means "this model isn't usable with this key", so trying another makes sense.
+// True when a Gemini error means "this model can't serve us right now" (missing,
+// overloaded, or out of quota for this key), so trying another model makes sense.
 function modelUnavailable(err) {
   const status = err?.status || err?.statusCode || 0;
   const raw = String(err?.message || err || '');
   if (status === 404 || /not found|is not supported|NOT_FOUND/i.test(raw)) return true;
-  if ((status === 429 || /RESOURCE_EXHAUSTED/i.test(raw)) && /limit:\s*0\b|free_tier/i.test(raw)) return true;
+  if (status === 503 || /UNAVAILABLE|high demand|overloaded/i.test(raw)) return true;
+  if (status === 429 || /RESOURCE_EXHAUSTED/i.test(raw)) return true;
   return false;
 }
 
@@ -108,6 +112,7 @@ export async function streamModel({ system, user, onText, temperature = 0.2, max
       } catch (err) {
         lastErr = err;
         if (sent || !modelUnavailable(err)) throw err;
+        if (geminiWorking === m) geminiWorking = null;
         console.warn(`[receipts] ${m} unavailable, trying the next model`);
       }
     }
