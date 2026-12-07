@@ -19,7 +19,10 @@ export const STATUS = {
 
 // ---------- text normalisation ----------
 
-const TOKEN_RX = /\d[\d,]*(?:\.\d+)?|[\p{L}\p{M}]+|[₹$€£%]/gu;
+// A comma is a digit separator only when 2 or 3 digits follow it and then a non-digit
+// (1,214 · 4,20,000), so a CSV row like "week 4,1026" reads as 4 and 1026.
+const NUM = String.raw`\d+(?:,\d{2,3}(?!\d))*(?:\.\d+)?`;
+const TOKEN_RX = new RegExp(`${NUM}|[\\p{L}\\p{M}]+|[₹$€£%]`, 'gu');
 
 function cleanChars(s) {
   return String(s || '')
@@ -118,7 +121,7 @@ export function findQuote(sources, name, quote) {
 // ---------- numbers and arithmetic ----------
 
 export function numbersIn(s) {
-  return [...cleanChars(s).matchAll(/\d[\d,]*(?:\.\d+)?/g)].map(m => parseFloat(m[0].replace(/,/g, '')));
+  return [...cleanChars(s).matchAll(new RegExp(NUM, 'g'))].map(m => parseFloat(m[0].replace(/,/g, '')));
 }
 
 const SCALES = [1, 10, 100, 1e3, 1e5, 1e6, 1e7, 1e9];

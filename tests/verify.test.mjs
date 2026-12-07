@@ -93,3 +93,9 @@ test('eval: 25 planted errors and 40 correct claims across all cases', () => {
   assert.equal(all.filter(s => s === 'src' || s === 'calc').length, 40);
   assert.equal(TESTSETS.length, 4);
 });
+
+test('a comma between CSV columns is not read as a thousands separator', () => {
+  assert.ok(valueInText(1026, 'Active in week 4,1026'));
+  assert.ok(valueInText(420000, '4,20,000 cans'));
+  assert.ok(valueInText(1214, 'n = 1,214'));
+});
