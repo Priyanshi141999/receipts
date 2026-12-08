@@ -6,7 +6,7 @@
 //   otherwise: Gemini if GEMINI_API_KEY is set, else Anthropic if
 //   ANTHROPIC_API_KEY is set, else mock (canned sample output, for local dev).
 
-import { DRAFT_SYSTEM, CHECK_SYSTEM, sourcesBlock } from './_prompts.js';
+import { DRAFT_SYSTEM, CHECK_SYSTEM, REWRITE_SYSTEM, sourcesBlock } from './_prompts.js';
 
 const MAX_SOURCE_CHARS = 350_000;
 const MAX_DRAFT_CHARS = 20_000;
@@ -167,4 +167,11 @@ export function describeError(err) {
   if (/overloaded|UNAVAILABLE|503/i.test(raw))
     return { status: 503, code: 'busy', message: 'The model is busy right now. Try again in a moment.' };
   return { status: 500, code: 'model_error', message: 'Something went wrong talking to the model. Try again.' };
+}
+
+export function rewritePrompt({ sentence, remove, keep }) {
+  return {
+    system: REWRITE_SYSTEM,
+    user: `<sentence>\n${sentence}\n</sentence>\n\n<remove>\n${remove}\n</remove>\n\n<keep>\n${keep.map(k => `- ${k}`).join('\n') || '(none)'}\n</keep>`,
+  };
 }

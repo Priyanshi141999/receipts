@@ -27,7 +27,7 @@ The model is good at reading and unreliable at verifying its own work, so the wo
 1. **The model reads.** `/api/check` sends the draft and the sources to the model, which streams back one JSON line per claim: the claim's exact words, a verdict, the passage it relies on, and for calculations the inputs and the formula.
 2. **Code checks the passage.** `public/verify.js` looks up every quoted passage in the actual text of the files (tolerant of punctuation and number formats, never of a changed number). If the model cites something that isn't there, the claim is marked unsupported, whatever the model said.
 3. **Code re-runs the maths.** Each calculation input must appear in its quoted passage, then a small arithmetic parser (no `eval`) recomputes the figure and compares it with the draft at the draft's own precision.
-4. **The person decides.** Fixes use the source's own figure or wording. The export carries the receipts with it.
+4. **The person decides.** Fixes use the source's own figure or wording. The export carries the receipts with it. Removing a claim has the model rewrite only that sentence; code rejects the rewrite if it adds a number or changes another claim's wording, and falls back to cutting the claim at export.
 
 ```
 browser                                   server (Vercel functions)        model

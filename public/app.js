@@ -1,10 +1,11 @@
 import { STATUS, verifyClaim, locate, readLines, fmt } from './verify.js';
 import { readFile, ACCEPT } from './parse.js';
 import { SAMPLES } from './samples.js';
+import { sentenceAround, cleanRewrite, checkRewrite } from './rewrite.js';
 
 const ERROR_MARK = '<<RECEIPTS_ERROR>>';
 const ORDER = ['src', 'calc', 'mis', 'uns', 'jdg'];
-const RES = { fixed: 'Fixed with source', kept: 'Kept as written', removed: 'Removed', opinion: 'Marked as your view' };
+const RES = { fixed: 'Fixed with source', kept: 'Kept as written', removed: 'Removed', removing: 'Rewriting the sentence…', opinion: 'Marked as your view' };
 const FILE_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M14 3H6v18h12V7z"/><path d="M14 3v4h4"/></svg>';
 const RECEIPT_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M5 2.5h14v19l-2.4-1.6-2.3 1.6-2.3-1.6-2.3 1.6-2.4-1.6L5 21.5z"/><path d="M8.5 8h7M8.5 12h7M8.5 16h4"/></svg>';
 const MAX_FILES = 6;
@@ -229,15 +230,63 @@ function act(a) {
   if (a === 'live') { runCheck(); return; }
   if (a === 'retry') { if (S.error?.step === 'draft') run(); else runCheck(); return; }
   if (!c) return;
+  if (c.res === 'removing') return;
+  if (a === 'removed') { removeClaim(c); return; }
   if (a === 'undo') {
     if (c.res === 'fixed') replaceInDraft(c, c.orig);
+    if (c.res === 'removed' && c.rewrite) undoRewrite(c);
     c.res = null;
+    c.rewriteNote = '';
   } else if (a === 'fixed' && c.fix) {
     replaceInDraft(c, c.fix);
     c.res = 'fixed';
-  } else if (a === 'kept' || a === 'removed' || a === 'opinion') c.res = a;
+  } else if (a === 'kept' || a === 'opinion') c.res = a;
   if (S.sheet === 'done' || S.sheet === 'flags') S.sheet = null;
   renderDoc(); renderPanel();
+}
+
+// Remove a claim by having the model rewrite only its sentence, then let code
+// check the rewrite (no new numbers, other claims kept word for word). If the
+// rewrite fails either way, the claim is struck out and cut at export instead.
+async function removeClaim(c) {
+  const pos = positions().find(p => p.c === c);
+  if (!pos) { c.res = 'removed'; renderDoc(); renderPanel(); return; }
+  const sent = sentenceAround(S.draft, pos.start, pos.end);
+  const remove = S.draft.slice(pos.start, pos.end);
+  const keep = positions()
+    .filter(p => p.c !== c && p.c.res !== 'removed' && p.start >= sent.start && p.end <= sent.end)
+    .map(p => S.draft.slice(p.start, p.end));
+  c.res = 'removing';
+  c.rewriteNote = '';
+  renderDoc(); renderPanel();
+  let after = null, why = '';
+  try {
+    after = cleanRewrite(await post('/api/rewrite', { sentence: sent.text, remove, keep }, () => {}));
+    const chk = checkRewrite({ before: sent.text, remove, keep, after });
+    if (!chk.ok) { why = `Code rejected the model's rewrite: ${chk.why}.`; after = null; }
+  } catch (e) {
+    why = `The sentence couldn't be rewritten (${e.message})`;
+  }
+  if (after !== null && S.draft.slice(sent.start, sent.end) === sent.text) {
+    let a = sent.start, b = sent.end;
+    if (!after) { if (S.draft[b] === ' ') b++; else if (a > 0 && S.draft[a - 1] === ' ') a--; }
+    c.rewrite = { before: S.draft.slice(a, b), after, prefix: S.draft.slice(Math.max(0, a - 60), a) };
+    S.draft = S.draft.slice(0, a) + after + S.draft.slice(b);
+  } else {
+    c.rewrite = null;
+    c.rewriteNote = `${why || 'The sentence changed while it was being rewritten.'} The claim is struck out and will be cut when you export.`;
+  }
+  c.res = 'removed';
+  renderDoc(); renderPanel();
+}
+
+function undoRewrite(c) {
+  const { before, after, prefix } = c.rewrite;
+  let i = S.draft.indexOf(prefix + after);
+  if (i >= 0) i += prefix.length;
+  else i = after ? S.draft.indexOf(after) : -1;
+  if (i >= 0) S.draft = S.draft.slice(0, i) + before + S.draft.slice(i + after.length);
+  c.rewrite = null;
 }
 
 function replaceInDraft(c, next) {
@@ -415,7 +464,10 @@ function evidence() {
   const k = eff(c);
   let h = `<div class="ev k-${c.status}" id="ev"><div class="acts" style="align-items:center"><span class="pill k-${k}"><span class="dot"></span>${STATUS[k]}</span>${c.res ? `<span class="pill k-jdg">${RES[c.res]}</span>` : ''}</div>`;
   h += `<div class="lab">In the draft</div><p class="draft">${c.res === 'fixed' ? `<s>${esc(c.orig)}</s><br>${esc(c.text)}` : c.res === 'removed' ? `<s>${esc(c.orig)}</s>` : esc(c.text)}</p>`;
-  if (c.inDraft === false) h += `<p class="note" style="color:var(--mute)">The model's wording didn't match the draft exactly, so this claim isn't highlighted in the text.</p>`;
+  if (c.res === 'removing') h += `<p class="note" style="color:var(--mute)">Rewriting the sentence without this claim. Code will check the rewrite before it goes in.</p>`;
+  else if (c.res === 'removed' && c.rewrite) h += `<div class="lab">Sentence rewritten without it</div><p class="draft"><s>${esc(c.rewrite.before.trim())}</s><br>${c.rewrite.after ? esc(c.rewrite.after) : '<em>Sentence removed: nothing else was left in it.</em>'}</p><ul class="checks" style="margin-top:8px"><li>Code checked the rewrite: no new numbers, and every other claim in the sentence kept word for word.</li></ul>`;
+  else if (c.res === 'removed' && c.rewriteNote) h += `<p class="note" style="color:var(--mute)">${esc(c.rewriteNote)}</p>`;
+  else if (c.inDraft === false) h += `<p class="note" style="color:var(--mute)">The model's wording didn't match the draft exactly, so this claim isn't highlighted in the text.</p>`;
   if (c.kind === 'fact') {
     if (c.evidence) {
       h += `<div class="lab">${c.verdict === 'not_found' ? 'Closest passage in your sources' : 'What the source says'}</div><div class="srcn">${FILE_SVG}${esc(c.evidence.source)}${c.evidence.loc ? `<span>· ${esc(c.evidence.loc)}</span>` : ''}</div><blockquote class="q">${passageHtml(c.evidence.source, c.evidence.start, c.evidence.end)}</blockquote>`;
@@ -435,7 +487,8 @@ function evidence() {
   if (c.kind === 'judgment' && !c.note) c.note = 'A recommendation or opinion. Receipts does not check it as fact.';
   h += c.note ? `<p class="note">${esc(c.note)}</p>` : '<div style="height:12px"></div>';
   let a = '';
-  if (c.res) a = '<button class="btn" data-act="undo">Undo</button>';
+  if (c.res === 'removing') a = '<button class="btn" disabled>Rewriting…</button>';
+  else if (c.res) a = '<button class="btn" data-act="undo">Undo</button>';
   else if (c.status === 'mis') a = (c.fix ? '<button class="btn pri" data-act="fixed">Use source value</button>' : '') + `<button class="btn${c.fix ? '' : ' pri'}" data-act="kept">Keep my wording</button><button class="btn" data-act="removed">Remove</button>`;
   else if (c.status === 'uns') a = (c.fix ? '<button class="btn pri" data-act="fixed">Use source wording</button>' : '') + `<button class="btn${c.fix ? '' : ' pri'}" data-act="removed">Remove</button><button class="btn" data-act="opinion">Mark as my view</button>`;
   if (c.fix && !c.res && (c.status === 'mis' || c.status === 'uns')) h += `<div class="lab">Suggested fix</div><p class="draft" style="margin-bottom:12px">${esc(c.fix)}</p>`;
