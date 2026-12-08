@@ -24,12 +24,14 @@
 .ev-case th,.ev-case td{padding:7px 16px;border-top:1px solid var(--line);text-align:left;vertical-align:top}
 .ev-case th{font-weight:600;color:var(--mute);font-size:12.5px}
 .ok{color:var(--src);font-weight:700}.no{color:var(--uns);font-weight:700}
+.ev-key{padding:4px 16px 8px}.ev-lab{font-size:12.5px;color:var(--mute);margin:10px 0 5px;font-weight:500}.ev-draft{white-space:pre-wrap;font:13.5px/1.55 Inter,system-ui,sans-serif;background:var(--soft);border-radius:8px;padding:10px 12px;margin:0}
 .ev-err{color:var(--uns);font-size:14px;padding:10px 16px}
 </style>
 </head>
 <body>
 <header class="top pad"><div class="wrap"><div><h1 style="font-size:clamp(28px,4vw,40px)">Receipts eval</h1><p class="lede">Runs the live check on 7 drafts with planted errors and scores every claim against an answer key.</p></div><nav class="toplinks"><a href="/">Back to the app</a></nav></div></header>
 <main class="pad"><div class="ev-wrap">
+  <p><b>How this works.</b> Each draft below was written with mistakes planted in it on purpose, and an answer key records the status every claim should get. Run the eval and the page sends each draft and its source files to Receipts, exactly like pasting a draft into "Check a draft I already have", then compares Receipts' status for every claim with the answer key. Open any draft before running to see the draft and its key.</p>
   <p>3 built-in samples and the 4 test sets: 72 claims. 25 are planted errors (a wrong number, unit, date, quote or person, or a claim with no source), 40 are correct facts or calculations, and 7 are opinions. Each draft is one model call; the statuses come from the verifier, exactly as in the app. A full run takes a few minutes.</p>
   <div class="ev-run"><button class="btn pri" id="go">Run the eval</button><button class="btn" id="copy" disabled>Copy results</button><span id="status" class="hint"></span></div>
   <div class="ev-stat" id="stats"></div>
@@ -65,10 +67,11 @@ function render() {
     <div><b>${(done.reduce((s, r) => s + r.secs, 0) / done.length).toFixed(0)}s</b><span>average check time per draft${model ? ` · ${esc(model)}` : ''}</span></div>` : '';
   $('cases').innerHTML = CASES.map(c => {
     const r = results.get(c.id);
-    const head = `<summary>${esc(c.title)}<span>${!r ? 'Waiting' : r.running ? 'Checking…' : r.error ? 'Error' : `${r.totals.caught}/${r.totals.errors} errors flagged · ${r.totals.falseFlags} false flags · ${r.secs.toFixed(0)}s`}</span></summary>`;
-    if (!r || r.running) return `<details class="ev-case">${head}</details>`;
+    const nErr = c.key.filter(k => k[1] === 'mis' || k[1] === 'uns').length;
+    const head = `<summary>${esc(c.title)}<span>${!r ? `${c.key.length} claims, ${nErr} planted errors · click to see the draft and answer key` : r.running ? 'Checking…' : r.error ? 'Error' : `${r.totals.caught}/${r.totals.errors} errors flagged · ${r.totals.falseFlags} false flags · ${r.secs.toFixed(0)}s`}</span></summary>`;
+    if (!r || r.running) return `<details class="ev-case">${head}<div class="ev-key"><div class="ev-lab">The draft being checked</div><pre class="ev-draft">${esc(c.draft)}</pre><div class="ev-lab">Its sources: ${c.sources.map(x => esc(x.name)).join(' · ')}</div><div class="ev-lab">Answer key: the status each claim should get</div></div><div class="ev-scroll"><table><thead><tr><th>Claim in the draft</th><th>Answer key says</th></tr></thead><tbody>${c.key.map(([claim, want]) => `<tr><td>${esc(claim)}</td><td>${label(want)}</td></tr>`).join('')}</tbody></table></div></details>`;
     if (r.error) return `<details class="ev-case" open>${head}<p class="ev-err">${esc(r.error)}</p></details>`;
-    return `<details class="ev-case">${head}<div class="ev-scroll"><table><thead><tr><th>Claim in the draft</th><th>Expected</th><th>Receipts said</th><th></th></tr></thead><tbody>${r.rows.map(x => `<tr><td>${esc(x.claim)}</td><td>${label(x.want)}</td><td>${label(x.status)}</td><td class="${x.ok ? 'ok' : 'no'}">${x.ok ? '✓' : '✗'}</td></tr>`).join('')}</tbody></table></div></details>`;
+    return `<details class="ev-case">${head}<div class="ev-scroll"><table><thead><tr><th>Claim in the draft</th><th>Answer key says</th><th>Receipts said</th><th></th></tr></thead><tbody>${r.rows.map(x => `<tr><td>${esc(x.claim)}</td><td>${label(x.want)}</td><td>${label(x.status)}</td><td class="${x.ok ? 'ok' : 'no'}">${x.ok ? '✓' : '✗'}</td></tr>`).join('')}</tbody></table></div></details>`;
   }).join('');
 }
 
