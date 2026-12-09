@@ -80,7 +80,7 @@ function saveRuns(runs) { try { localStorage.setItem(HKEY, JSON.stringify(runs.s
 async function runCase(c) {
   const t0 = performance.now();
   const r = await fetch('/api/check', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sources: c.sources, request: c.request, draft: c.draft }) });
-  if (!r.ok) { let e = {}; try { e = await r.json(); } catch {} throw new Error(e.message || `HTTP ${r.status}`); }
+  if (!r.ok) { let e = {}; try { e = await r.json(); } catch {} throw new Error(e.message || (r.status === 504 ? 'The check took longer than the server allows (HTTP 504). The free model is probably slow right now; try again in a few minutes.' : `HTTP ${r.status}`)); }
   const text = await r.text();
   const k = text.indexOf('<<RECEIPTS_ERROR>>');
   if (k >= 0) { let e = {}; try { e = JSON.parse(text.slice(k + 18).split('\n')[0]); } catch {} throw new Error(e.message || 'The model stopped unexpectedly.'); }

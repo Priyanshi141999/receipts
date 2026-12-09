@@ -66,7 +66,7 @@ async function post(url, body, onText, signal) {
   if (!r.ok) {
     let e = {};
     try { e = await r.json(); } catch { /* not JSON */ }
-    throw Object.assign(new Error(e.message || `The server returned an error (${r.status}).`), { code: e.code || 'http' });
+    throw Object.assign(new Error(e.message || (r.status === 504 ? 'This took longer than the server allows. The free model is probably slow right now; try again in a few minutes.' : `The server returned an error (${r.status}).`)), { code: e.code || 'http' });
   }
   const reader = r.body.getReader();
   const dec = new TextDecoder();

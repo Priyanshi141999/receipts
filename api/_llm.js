@@ -18,6 +18,7 @@ const MAX_DRAFT_CHARS = 20_000;
 // remembered for this server instance.
 const GEMINI_CANDIDATES = ['gemini-3.6-flash', 'gemini-3.5-flash', 'gemini-3.7-flash', 'gemini-3.8-flash', 'gemini-flash-latest', 'gemini-3.5-flash-lite', 'gemini-2.5-flash'];
 let geminiWorking = null;
+const FIRST_BYTE_MS = 90_000;
 
 function geminiOrder() {
   const pinned = (process.env.GEMINI_MODEL || '').trim();
@@ -97,21 +98,28 @@ export async function streamModel({ system, user, onText, temperature = 0.2, max
     let lastErr = null;
     for (const m of geminiOrder()) {
       let sent = false;
+      // If a model sends nothing for FIRST_BYTE_MS (overloaded and stalling),
+      // give up on it and try the next one instead of running out the clock.
+      const ctl = new AbortController();
+      let stalled = false;
+      const timer = setTimeout(() => { stalled = true; ctl.abort(); }, FIRST_BYTE_MS);
       try {
         const stream = await ai.models.generateContentStream({
           model: m,
           contents: [{ role: 'user', parts: [{ text: user }] }],
-          config: { systemInstruction: system, temperature, maxOutputTokens: maxTokens },
+          config: { systemInstruction: system, temperature, maxOutputTokens: maxTokens, abortSignal: ctl.signal },
         });
         for await (const chunk of stream) {
           const t = chunk.text;
-          if (t) { sent = true; onText(t); }
+          if (t) { if (!sent) clearTimeout(timer); sent = true; onText(t); }
         }
+        clearTimeout(timer);
         geminiWorking = m;
         return;
       } catch (err) {
-        lastErr = err;
-        if (sent || !modelUnavailable(err)) throw err;
+        clearTimeout(timer);
+        lastErr = stalled ? Object.assign(new Error(`UNAVAILABLE: ${m} sent nothing for ${FIRST_BYTE_MS / 1000}s`), { status: 503 }) : err;
+        if (sent || !(stalled || modelUnavailable(err))) throw err;
         if (geminiWorking === m) geminiWorking = null;
         console.warn(`[receipts] ${m} unavailable, trying the next model`);
       }
