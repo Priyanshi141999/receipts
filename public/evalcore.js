@@ -36,9 +36,10 @@ export function scoreCase(c, output) {
     const ok = sameFamily(status, want);
     return { claim, want, status, ok, note: hits.map(p => p.x.note).filter(Boolean).at(0) || '' };
   });
-  const t = { claims: rows.length, agree: 0, errors: 0, caught: 0, correct: 0, falseFlags: 0, reported: got.length };
+  const t = { claims: rows.length, agree: 0, errors: 0, caught: 0, correct: 0, falseFlags: 0, flagged: 0, reported: got.length };
   for (const r of rows) {
     if (r.ok) t.agree++;
+    if (FLAG.has(r.status)) t.flagged++;
     if (FLAG.has(r.want)) { t.errors++; if (FLAG.has(r.status)) t.caught++; }
     else if (r.want !== 'jdg') { t.correct++; if (FLAG.has(r.status)) t.falseFlags++; }
   }
@@ -46,7 +47,18 @@ export function scoreCase(c, output) {
 }
 
 export function sumTotals(list) {
-  const s = { claims: 0, agree: 0, errors: 0, caught: 0, correct: 0, falseFlags: 0, reported: 0 };
+  const s = { claims: 0, agree: 0, errors: 0, caught: 0, correct: 0, falseFlags: 0, flagged: 0, reported: 0 };
   for (const t of list) for (const k of Object.keys(s)) s[k] += t[k];
   return s;
+}
+
+// Recall: share of planted errors that Receipts flagged.
+// Precision: share of Receipts' flags (on answer-key claims) that were real errors.
+export function rates(t) {
+  return {
+    recall: t.errors ? t.caught / t.errors : null,
+    precision: t.flagged ? t.caught / t.flagged : null,
+    falseFlagRate: t.correct ? t.falseFlags / t.correct : null,
+    accuracy: t.claims ? t.agree / t.claims : null,
+  };
 }

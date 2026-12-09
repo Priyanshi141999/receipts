@@ -25,6 +25,22 @@
 .ev-case th{font-weight:600;color:var(--mute);font-size:12.5px}
 .ok{color:var(--src);font-weight:700}.no{color:var(--uns);font-weight:700}
 .ev-key{padding:4px 16px 8px}.ev-lab{font-size:12.5px;color:var(--mute);margin:10px 0 5px;font-weight:500}.ev-draft{white-space:pre-wrap;font:13.5px/1.55 Inter,system-ui,sans-serif;background:var(--soft);border-radius:8px;padding:10px 12px;margin:0}
+.ev-run select{font:inherit;font-size:14px;border:1px solid var(--line);border-radius:9px;padding:8px 10px;background:var(--card);color:var(--ink);min-height:40px}
+.ev-help{border:1px solid var(--line);border-radius:12px;background:var(--card);margin-bottom:22px}
+.ev-help summary{padding:12px 16px;cursor:pointer;font-weight:600}
+.ev-help dl{margin:0;padding:0 16px 14px;display:grid;grid-template-columns:minmax(0,160px) minmax(0,1fr);gap:8px 16px;font-size:14px}
+.ev-help dt{font-weight:600}.ev-help dd{margin:0;color:var(--mute)}
+.ev-hist{margin:8px 0 28px}
+.ev-hist h2{font:600 20px/1.2 "Space Grotesk",Inter,sans-serif;margin:0 0 6px}
+.ev-hist p{margin:0 0 10px;color:var(--mute);font-size:14px}
+.ev-hist table{width:100%;border-collapse:collapse;font-size:13.5px;font-variant-numeric:tabular-nums;background:var(--card);border:1px solid var(--line);border-radius:12px;overflow:hidden}
+.ev-hist th,.ev-hist td{padding:7px 12px;border-top:1px solid var(--line);text-align:left;white-space:nowrap}
+.ev-hist th{font-weight:600;color:var(--mute);font-size:12.5px;border-top:0}
+.ev-hist tr.avg td{font-weight:700;background:var(--soft)}
+.ev-sum{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:12px;margin-bottom:12px}
+.ev-sum div{border:1px solid var(--line);border-radius:12px;padding:12px 14px;background:var(--card)}
+.ev-sum b{display:block;font:700 24px/1.1 "Space Grotesk",Inter,sans-serif;font-variant-numeric:tabular-nums}
+.ev-sum span{font-size:13px;color:var(--mute)}
 .ev-err{color:var(--uns);font-size:14px;padding:10px 16px}
 </style>
 </head>
@@ -33,18 +49,33 @@
 <main class="pad"><div class="ev-wrap">
   <p><b>How this works.</b> Each draft below was written with mistakes planted in it on purpose, and an answer key records the status every claim should get. Run the eval and the page sends each draft and its source files to Receipts, exactly like pasting a draft into "Check a draft I already have", then compares Receipts' status for every claim with the answer key. Open any draft before running to see the draft and its key.</p>
   <p>3 built-in samples and the 4 test sets: 72 claims. 25 are planted errors (a wrong number, unit, date, quote or person, or a claim with no source), 40 are correct facts or calculations, and 7 are opinions. Each draft is one model call; the statuses come from the verifier, exactly as in the app. A full run takes a few minutes.</p>
-  <div class="ev-run"><button class="btn pri" id="go">Run the eval</button><button class="btn" id="copy" disabled>Copy results</button><span id="status" class="hint"></span></div>
+  <div class="ev-run"><button class="btn pri" id="go">Run the eval</button><select id="times" aria-label="How many runs"><option value="1">once</option><option value="3">3 times</option><option value="5">5 times</option></select><button class="btn" id="copy" disabled>Copy results</button><span id="status" class="hint"></span></div>
   <div class="ev-stat" id="stats"></div>
+  <details class="ev-help"><summary>What these numbers mean</summary><dl>
+    <dt>Recall</dt><dd>Of the 25 planted errors, the share Receipts flagged (as Mismatch or Unsupported). Does it catch the mistakes?</dd>
+    <dt>Precision</dt><dd>Of everything Receipts flagged, the share that really were errors. When it raises a flag, can you trust it?</dd>
+    <dt>False-flag rate</dt><dd>Of the 40 correct claims, the share Receipts flagged by mistake. The same story as precision, told from the correct claims' side.</dd>
+    <dt>Exact label</dt><dd>Of all 72 claims, the share that got exactly the status in the answer key, including opinions marked as Judgment.</dd>
+    <dt>Time</dt><dd>Average seconds to check one draft, on a free-tier model with two drafts checked at once.</dd>
+    <dt>Why runs differ</dt><dd>The model reads the draft a little differently each time; the code checks are the same every time. Several runs show how stable the result is.</dd>
+  </dl></details>
+  <section class="ev-hist" id="history"></section>
   <div id="cases"></div>
 </div></main>
 <script type="module">
-import { CASES, scoreCase, sumTotals } from '/evalcore.js';
+import { CASES, scoreCase, sumTotals, rates } from '/evalcore.js';
 import { STATUS } from '/verify.js';
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const label = s => STATUS[s] || (s === 'missed' ? 'Not reported' : s);
+const pct = x => x == null ? '–' : `${Math.round(x * 100)}%`;
+const HKEY = 'receipts-eval-runs';
 const results = new Map();
 let model = '';
+
+// Run history: kept in this browser only (last 20 runs).
+function loadRuns() { try { const v = JSON.parse(localStorage.getItem(HKEY) || '[]'); return Array.isArray(v) ? v : []; } catch { return []; } }
+function saveRuns(runs) { try { localStorage.setItem(HKEY, JSON.stringify(runs.slice(0, 20))); } catch { /* storage blocked */ } }
 
 async function runCase(c) {
   const t0 = performance.now();
@@ -56,15 +87,40 @@ async function runCase(c) {
   return { ...scoreCase(c, text), secs: (performance.now() - t0) / 1000 };
 }
 
-function render() {
+function renderStats() {
   const done = [...results.values()].filter(r => r.totals);
-  const t = sumTotals(done.map(r => r.totals));
-  const pct = (a, b) => b ? `${Math.round(a / b * 100)}%` : '–';
-  $('stats').innerHTML = done.length ? `
-    <div><b>${t.caught}/${t.errors}</b><span>planted errors flagged (${pct(t.caught, t.errors)})</span></div>
-    <div><b>${t.falseFlags}/${t.correct}</b><span>correct claims wrongly flagged (${pct(t.falseFlags, t.correct)})</span></div>
-    <div><b>${t.agree}/${t.claims}</b><span>claims with the expected status (${pct(t.agree, t.claims)})</span></div>
-    <div><b>${(done.reduce((s, r) => s + r.secs, 0) / done.length).toFixed(0)}s</b><span>average check time per draft${model ? ` · ${esc(model)}` : ''}</span></div>` : '';
+  if (!done.length) { $('stats').innerHTML = ''; return; }
+  const t = sumTotals(done.map(r => r.totals)), q = rates(t);
+  const secs = done.reduce((s, r) => s + r.secs, 0) / done.length;
+  $('stats').innerHTML = `
+    <div><b>${pct(q.recall)}</b><span>Recall: ${t.caught} of ${t.errors} planted errors flagged</span></div>
+    <div><b>${pct(q.precision)}</b><span>Precision: ${t.caught} of ${t.flagged} flags were real errors</span></div>
+    <div><b>${t.falseFlags}/${t.correct}</b><span>Correct claims wrongly flagged (${pct(q.falseFlagRate)})</span></div>
+    <div><b>${t.agree}/${t.claims}</b><span>Exact label matches the answer key (${pct(q.accuracy)})</span></div>
+    <div><b>${secs.toFixed(0)}s</b><span>Average time per draft${model ? ` · ${esc(model)}` : ''}</span></div>`;
+}
+
+function renderHistory() {
+  const runs = loadRuns();
+  if (!runs.length) { $('history').innerHTML = ''; return; }
+  const full = runs.filter(r => r.complete);
+  const avg = k => full.length ? full.reduce((s, r) => s + (r.rates[k] ?? 0), 0) / full.length : null;
+  const span = k => { const v = full.map(r => r.rates[k]).filter(x => x != null); return v.length ? `${pct(Math.min(...v))} to ${pct(Math.max(...v))}` : '–'; };
+  const when = iso => new Date(iso).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+  $('history').innerHTML = `<h2>Run history</h2><p>The last ${runs.length} run${runs.length === 1 ? '' : 's'} in this browser. Averages use complete runs only (${full.length}).</p>
+  <div class="ev-sum">
+    <div><b>${pct(avg('recall'))}</b><span>Average recall · range ${span('recall')}</span></div>
+    <div><b>${pct(avg('precision'))}</b><span>Average precision · range ${span('precision')}</span></div>
+    <div><b>${pct(avg('falseFlagRate'))}</b><span>Average false-flag rate · range ${span('falseFlagRate')}</span></div>
+    <div><b>${pct(avg('accuracy'))}</b><span>Average exact-label match · range ${span('accuracy')}</span></div>
+  </div>
+  <div class="ev-scroll"><table><thead><tr><th>Run</th><th>Model</th><th>Recall</th><th>Precision</th><th>False flags</th><th>Exact label</th><th>Avg time</th><th>Notes</th></tr></thead><tbody>
+  ${runs.map(r => `<tr><td>${esc(when(r.at))}</td><td>${esc(r.model)}</td><td>${pct(r.rates.recall)} <small>(${r.totals.caught}/${r.totals.errors})</small></td><td>${pct(r.rates.precision)} <small>(${r.totals.caught}/${r.totals.flagged})</small></td><td>${r.totals.falseFlags}/${r.totals.correct}</td><td>${r.totals.agree}/${r.totals.claims}</td><td>${r.secs.toFixed(0)}s</td><td>${r.complete ? '' : `${r.failed} draft${r.failed === 1 ? '' : 's'} failed`}</td></tr>`).join('')}
+  </tbody></table></div>
+  <p style="margin-top:8px"><button class="btn sm" id="clear">Clear history</button></p>`;
+}
+
+function renderCases() {
   $('cases').innerHTML = CASES.map(c => {
     const r = results.get(c.id);
     const nErr = c.key.filter(k => k[1] === 'mis' || k[1] === 'uns').length;
@@ -75,39 +131,61 @@ function render() {
   }).join('');
 }
 
+function render() { renderStats(); renderHistory(); renderCases(); }
+
 function summaryText() {
   const done = CASES.map(c => [c, results.get(c.id)]).filter(([, r]) => r && r.totals);
-  const t = sumTotals(done.map(([, r]) => r.totals));
-  const lines = [`Receipts eval · ${new Date().toISOString()} · ${model}`, `Planted errors flagged: ${t.caught}/${t.errors}`, `Correct claims wrongly flagged: ${t.falseFlags}/${t.correct}`, `Claims with expected status: ${t.agree}/${t.claims}`, ''];
+  const t = sumTotals(done.map(([, r]) => r.totals)), q = rates(t);
+  const lines = [`Receipts eval · ${new Date().toISOString()} · ${model}`, `Recall: ${t.caught}/${t.errors} (${pct(q.recall)})`, `Precision: ${t.caught}/${t.flagged} (${pct(q.precision)})`, `Correct claims wrongly flagged: ${t.falseFlags}/${t.correct}`, `Exact label: ${t.agree}/${t.claims}`, ''];
   for (const [c, r] of done) {
     lines.push(`${c.title}: ${r.totals.caught}/${r.totals.errors} caught, ${r.totals.falseFlags} false flags, ${r.secs.toFixed(0)}s`);
     for (const x of r.rows.filter(x => !x.ok)) lines.push(`  ✗ "${x.claim}" expected ${label(x.want)}, got ${label(x.status)}${x.note ? ` (${x.note})` : ''}`);
   }
   for (const c of CASES) { const r = results.get(c.id); if (r?.error) lines.push(`${c.title}: ERROR ${r.error}`); }
+  const runs = loadRuns().filter(r => r.complete);
+  if (runs.length > 1) lines.push('', `History (${runs.length} complete runs): recall ${runs.map(r => pct(r.rates.recall)).join(', ')}; precision ${runs.map(r => pct(r.rates.precision)).join(', ')}`);
   return lines.join('\n');
 }
 
-$('go').onclick = async () => {
-  $('go').disabled = true; $('copy').disabled = true; results.clear(); render();
-  try { model = (await (await fetch('/api/health')).json()).model || ''; } catch {}
+async function runOnce() {
+  results.clear(); render();
   const queue = [...CASES];
   const worker = async () => {
     for (let c = queue.shift(); c; c = queue.shift()) {
       results.set(c.id, { running: true }); render();
-      $('status').textContent = `Checking ${[...results.values()].filter(r => !r.running).length + 1} of ${CASES.length}…`;
       try { results.set(c.id, await runCase(c)); }
       catch (e) { results.set(c.id, { error: e.message }); }
       render();
     }
   };
   await Promise.all([worker(), worker()]);
-  $('status').textContent = 'Done.';
-  $('go').disabled = false; $('copy').disabled = false; $('go').textContent = 'Run again';
+  const all = [...results.values()];
+  const done = all.filter(r => r.totals);
+  if (!done.length) return false;
+  const totals = sumTotals(done.map(r => r.totals));
+  const run = { at: new Date().toISOString(), model, totals, rates: rates(totals), secs: done.reduce((s, r) => s + r.secs, 0) / done.length, complete: done.length === CASES.length, failed: all.length - done.length };
+  saveRuns([run, ...loadRuns()]);
+  render();
+  return run.complete;
+}
+
+$('go').onclick = async () => {
+  const times = Number($('times').value) || 1;
+  $('go').disabled = true; $('copy').disabled = true; $('times').disabled = true;
+  try { model = (await (await fetch('/api/health')).json()).model || ''; } catch {}
+  for (let i = 1; i <= times; i++) {
+    $('status').textContent = times > 1 ? `Run ${i} of ${times}…` : 'Running…';
+    const ok = await runOnce();
+    if (!ok && i < times) { $('status').textContent = `Run ${i} had errors (often the free model's quota), so the remaining runs were skipped. Wait a minute and try again.`; break; }
+    if (i === times) $('status').textContent = times > 1 ? `Done: ${times} runs.` : 'Done.';
+  }
+  $('go').disabled = false; $('copy').disabled = false; $('times').disabled = false; $('go').textContent = 'Run again';
 };
 $('copy').onclick = async () => {
   try { await navigator.clipboard.writeText(summaryText()); $('status').textContent = 'Copied. Paste it into the chat.'; }
   catch { $('status').textContent = 'Copy failed: select the results by hand.'; }
 };
+document.addEventListener('click', e => { if (e.target.id === 'clear') { try { localStorage.removeItem(HKEY); } catch {} renderHistory(); } });
 render();
 </script>
 </body>
