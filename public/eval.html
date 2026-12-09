@@ -56,7 +56,7 @@
     <dt>Precision</dt><dd>Of everything Receipts flagged, the share that really were errors. When it raises a flag, can you trust it?</dd>
     <dt>False-flag rate</dt><dd>Of the 40 correct claims, the share Receipts flagged by mistake. The same story as precision, told from the correct claims' side.</dd>
     <dt>Exact label</dt><dd>Of all 72 claims, the share that got exactly the status in the answer key, including opinions marked as Judgment.</dd>
-    <dt>Time</dt><dd>Average seconds to check one draft, on a free-tier model with two drafts checked at once.</dd>
+    <dt>Time</dt><dd>Average seconds to check one draft, on a free-tier model, one draft at a time.</dd>
     <dt>Why runs differ</dt><dd>The model reads the draft a little differently each time; the code checks are the same every time. Several runs show how stable the result is.</dd>
   </dl></details>
   <section class="ev-hist" id="history"></section>
@@ -80,7 +80,7 @@ function saveRuns(runs) { try { localStorage.setItem(HKEY, JSON.stringify(runs.s
 async function runCase(c) {
   const t0 = performance.now();
   const r = await fetch('/api/check', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sources: c.sources, request: c.request, draft: c.draft }) });
-  if (!r.ok) { let e = {}; try { e = await r.json(); } catch {} throw new Error(e.message || (r.status === 504 ? 'The check took longer than the server allows (HTTP 504). The free model is probably slow right now; try again in a few minutes.' : `HTTP ${r.status}`)); }
+  if (!r.ok) { let e = {}; try { e = await r.json(); } catch {} throw Object.assign(new Error(e.message || (r.status === 504 ? 'The check took longer than the server allows (HTTP 504). The free model is probably slow right now; try again in a few minutes.' : `HTTP ${r.status}`)), { code: e.code }); }
   const text = await r.text();
   const k = text.indexOf('<<RECEIPTS_ERROR>>');
   if (k >= 0) { let e = {}; try { e = JSON.parse(text.slice(k + 18).split('\n')[0]); } catch {} throw new Error(e.message || 'The model stopped unexpectedly.'); }
@@ -154,11 +154,18 @@ async function runOnce() {
     for (let c = queue.shift(); c; c = queue.shift()) {
       results.set(c.id, { running: true }); render();
       try { results.set(c.id, await runCase(c)); }
-      catch (e) { results.set(c.id, { error: e.message }); }
+      catch (e) {
+        // A per-minute limit clears quickly: wait once and retry this draft.
+        if (e.code === 'rate_limited' && !/today|daily/i.test(e.message)) {
+          $('status').textContent = 'The free model hit its per-minute limit. Waiting a minute, then retrying…';
+          await new Promise(r => setTimeout(r, 65000));
+          try { results.set(c.id, await runCase(c)); } catch (e2) { results.set(c.id, { error: e2.message }); }
+        } else results.set(c.id, { error: e.message });
+      }
       render();
     }
   };
-  await Promise.all([worker(), worker()]);
+  await worker();
   const all = [...results.values()];
   const done = all.filter(r => r.totals);
   if (!done.length) return false;

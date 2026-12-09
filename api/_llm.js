@@ -36,15 +36,16 @@ export function providerInfo() {
   return { provider, model };
 }
 
-// True when a Gemini error means "this model can't serve us right now" (missing,
-// overloaded, or out of quota for this key), so trying another model makes sense.
-function modelUnavailable(err) {
+// Why a Gemini model could not serve this request. Every reason except a bad
+// key means another model may still work (each model has its own free quota).
+function whyUnavailable(err) {
   const status = err?.status || err?.statusCode || 0;
   const raw = String(err?.message || err || '');
-  if (status === 404 || /not found|is not supported|NOT_FOUND/i.test(raw)) return true;
-  if (status === 503 || /UNAVAILABLE|high demand|overloaded/i.test(raw)) return true;
-  if (status === 429 || /RESOURCE_EXHAUSTED/i.test(raw)) return true;
-  return false;
+  if (status === 401 || status === 403 || /API key not valid|PERMISSION_DENIED|ACCESS_TOKEN_TYPE/i.test(raw)) return 'key';
+  if (status === 429 || /RESOURCE_EXHAUSTED|quota|rate.?limit|Too Many Requests/i.test(raw)) return /PerDay/i.test(raw) ? 'daily quota' : /PerMinute/i.test(raw) ? 'per-minute limit' : 'quota';
+  if (status === 404 || /not found|is not supported|NOT_FOUND/i.test(raw)) return 'not available';
+  if (status === 503 || status === 500 || /UNAVAILABLE|high demand|overloaded|INTERNAL/i.test(raw)) return 'busy';
+  return `error ${status || ''}`.trim();
 }
 
 function geminiClient(GoogleGenAI) {
@@ -96,6 +97,7 @@ export async function streamModel({ system, user, onText, temperature = 0.2, max
     const { GoogleGenAI } = await import('@google/genai');
     const ai = geminiClient(GoogleGenAI);
     let lastErr = null;
+    const attempts = [];
     for (const m of geminiOrder()) {
       let sent = false;
       // If a model sends nothing for FIRST_BYTE_MS (overloaded and stalling),
@@ -118,13 +120,17 @@ export async function streamModel({ system, user, onText, temperature = 0.2, max
         return;
       } catch (err) {
         clearTimeout(timer);
-        lastErr = stalled ? Object.assign(new Error(`UNAVAILABLE: ${m} sent nothing for ${FIRST_BYTE_MS / 1000}s`), { status: 503 }) : err;
-        if (sent || !(stalled || modelUnavailable(err))) throw err;
+        if (sent) throw err;
+        const why = stalled ? 'stalled' : whyUnavailable(err);
+        // A bad key fails every model the same way, so stop at once.
+        if (why === 'key') throw err;
+        lastErr = err;
+        attempts.push({ model: m, why });
         if (geminiWorking === m) geminiWorking = null;
-        console.warn(`[receipts] ${m} unavailable, trying the next model`);
+        console.warn(`[receipts] ${m} unavailable (${why}), trying the next model`);
       }
     }
-    throw lastErr;
+    throw Object.assign(new Error(`All models unavailable: ${attempts.map(a => `${a.model} ${a.why}`).join(', ')}`), { attempts, cause: lastErr });
   }
   if (provider === 'anthropic') {
     const { default: Anthropic } = await import('@anthropic-ai/sdk');
@@ -166,6 +172,17 @@ export function describeError(err) {
   if (err instanceof UserError) return { status: err.status, code: err.code, message: err.message };
   const status = err?.status || err?.statusCode || 0;
   const raw = String(err?.message || err || '');
+  if (err?.attempts) {
+    const why = err.attempts.map(a => a.why);
+    const tried = err.attempts.length;
+    if (why.every(w => w === 'daily quota' || w === 'not available'))
+      return { status: 429, code: 'rate_limited', message: `All ${tried} free models on this key have used up today's quota. It resets at midnight Pacific time (1:30 PM in India). The samples still work without the model.` };
+    if (why.every(w => /quota|limit|not available/.test(w)))
+      return { status: 429, code: 'rate_limited', message: `The free models on this key are at their limits (${err.attempts.map(a => `${a.model}: ${a.why}`).join('; ')}). Per-minute limits clear in about a minute; daily ones reset at 1:30 PM India time.` };
+    if (why.every(w => /quota|limit|not available|busy|stalled/.test(w)))
+      return { status: 503, code: 'busy', message: `Every model is busy or at its limit right now (${err.attempts.map(a => `${a.model}: ${a.why}`).join('; ')}). Try again in a minute.` };
+    return { status: 500, code: 'model_error', message: `No model could take the request (${err.attempts.map(a => `${a.model}: ${a.why}`).join('; ')}).` };
+  }
   if (status === 429 || /RESOURCE_EXHAUSTED|rate.?limit|quota/i.test(raw))
     return { status: 429, code: 'rate_limited', message: 'The free model quota is used up for the moment. Wait a minute and try again, or try one of the samples.' };
   if (status === 401 || status === 403 || /API key|PERMISSION_DENIED|ACCESS_TOKEN|authentication/i.test(raw))
